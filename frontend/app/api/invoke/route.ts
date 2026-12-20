@@ -11,6 +11,10 @@ const MAX_DOCS = 60;
 const MAX_HISTORY_TURNS = 3;
 const MAX_HISTORY_ANSWER_LENGTH = 1000;
 
+// Questions allowed per day (UTC): per visitor, and for everyone together as a backstop on cost
+const DAILY_LIMIT_PER_VISITOR = 15;
+const DAILY_LIMIT_TOTAL = 300;
+
 // How OpenAI and Cohere report that a usage or spending limit was reached
 const LIMIT_ERROR = /\b429\b|quota|rate.?limit|insufficient|exceeded|trial/i;
 
@@ -61,6 +65,27 @@ async function logEvent(event: { visitor: string; kind: string; conversation_id:
   }
 }
 
+/**
+ * Which daily limit, if any, this visitor has reached. If the count can't be read,
+ * the question goes through: a broken counter shouldn't take the site down.
+ */
+async function dailyLimitReached(visitor: string): Promise<"visitor" | "total" | null> {
+  try {
+    const res = await callEdgeFunction("Usage_check", { visitor });
+    if (!res.ok) {
+      console.error("[api/invoke] Usage_check failed:", res.status);
+      return null;
+    }
+    const { visitor_today, total_today } = (await res.json()) as { visitor_today: number; total_today: number };
+    if (visitor_today >= DAILY_LIMIT_PER_VISITOR) return "visitor";
+    if (total_today >= DAILY_LIMIT_TOTAL) return "total";
+    return null;
+  } catch (err) {
+    console.error("[api/invoke] Usage_check failed:", err);
+    return null;
+  }
+}
+
 /** What a successful call means in the log. Retrieval steps in between aren't logged. */
 function successKind(functionName: string, data: unknown): string | null {
   if (functionName === "Query_rewriter") return (data as { on_topic?: boolean } | null)?.on_topic === false ? "off_topic" : "question";
@@ -97,6 +122,16 @@ export async function POST(req: NextRequest) {
 
     const visitor = visitorId(req);
     const conversation_id = typeof conversationId === "string" && /^[\w-]{1,64}$/.test(conversationId) ? conversationId : null;
+
+    // Every question starts at the rewriter, so that's where the daily limit is checked
+    if (functionName === "Query_rewriter") {
+      const reached = await dailyLimitReached(visitor);
+      if (reached) {
+        await logEvent({ visitor, kind: "daily_limit", conversation_id, question: body.query, detail: reached });
+        return NextResponse.json({ error: "Daily question limit reached", code: "daily_limit", scope: reached }, { status: 429 });
+      }
+    }
+
     const res = await callEdgeFunction(functionName, body);
     const data = await res.json().catch(() => null);
 

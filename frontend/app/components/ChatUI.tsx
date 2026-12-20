@@ -18,6 +18,8 @@ const HISTORY_ANSWER_LENGTH = 1000;
 
 const LIMIT_MESSAGE = "I've used up my research budget for now. Please try again later.";
 
+const DAILY_LIMIT_MESSAGE = "You've asked all the questions I can answer for today. Come back tomorrow!";
+
 const OFF_TOPIC_ANSWER = "I've only read research papers about RAG, so that's all I can talk about. Ask me anything about it!";
 
 /** doc_id e.g. "2005.11401v4" → https://arxiv.org/pdf/2005.11401 */
@@ -61,6 +63,9 @@ async function invokeFunction<T>(
   });
   const data = await res.json().catch(() => null);
   if (res.status === 503 && data?.code === "limit") return { ok: false, error: LIMIT_MESSAGE };
+  if (res.status === 429 && data?.code === "daily_limit") {
+    return { ok: false, error: data.scope === "visitor" ? DAILY_LIMIT_MESSAGE : LIMIT_MESSAGE };
+  }
   if (!res.ok) {
     const errMsg =
       (data && typeof data === "object" && "error" in data ? (data as { error: string }).error : null) ??
